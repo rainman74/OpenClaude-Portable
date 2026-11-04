@@ -15,7 +15,7 @@
 
 ## What Is This?
 
-**OpenClaude Multi-Platform** is a fully portable AI coding agent powered by the open-source [OpenClaude](https://github.com/gitlawb/openclaude) engine. It bundles a self-contained Node.js runtime, a smart system-prompt proxy for local models, and a web-based dashboard — all configurable from a single `START.bat` (Windows) or `start.sh` (Linux/macOS).
+**OpenClaude Multi-Platform** is a fully portable AI coding agent powered by the open-source [OpenClaude](https://github.com/Twigpine/openclaude) engine. It bundles a self-contained Node.js runtime, a smart system-prompt proxy for local models, and a web-based dashboard — all configurable from a single `START.bat` (Windows) or `start.sh` (Linux/macOS).
 
 Everything runs strictly inside the project folder. No files are written to the host machine.
 
@@ -28,8 +28,8 @@ Everything runs strictly inside the project folder. No files are written to the 
 | **9 AI Providers** | NVIDIA NIM · DeepSeek · OpenRouter · Google Gemini · Anthropic Claude · OpenAI · Ollama (offline) · LM Studio · Custom OpenAI-compatible API |
 | **Zero Footprint** | All data, keys, and logs stay inside `data/` — nothing touches the host system |
 | **Local Speed Proxy** | Trims system prompts by up to 90% before sending to Ollama, dramatically improving response time on CPU-only hardware |
-| **Auto-Update Cache** | Checks for engine updates once per day (skips the network call on repeat launches) |
-| **Session Resume** | Resume any interrupted session with `RESUME.bat <session-id>` |
+| **Update Check** | `START.bat` checks for engine updates once per day (repeat launches skip the network call); `start.sh` checks on every launch |
+| **Session Resume** | Resume any interrupted session with `RESUME.bat` — see [Resuming a Session](#resuming-a-session-resumebat-windows) |
 | **Web Dashboard** | ChatGPT-style browser UI with agent mode, tool cards, and thinking visualisation |
 | **Limitless Mode** | Optional full-autonomy mode — the agent runs without asking for approval |
 | **Cross-Platform** | Shared `data/` folder works across Windows, Linux, and macOS |
@@ -42,7 +42,7 @@ Everything runs strictly inside the project folder. No files are written to the 
 ```
 .\START.bat
 ```
-On first run it automatically downloads Node.js (~25 MB) and the OpenClaude engine (~5 MB), then walks you through provider selection. Every subsequent launch skips setup and goes straight to the menu.
+On first run it automatically downloads Node.js (~35 MB) and the OpenClaude engine (~20 MB download), then walks you through provider selection. Every subsequent launch skips setup and goes straight to the menu; the engine and the bundled Node.js runtime are updated automatically when needed (the current engine requires Node.js 24.22.2 or newer). Existing installations that still use the old `@gitlawb/openclaude` package are migrated automatically.
 
 ### Linux / macOS
 ```bash
@@ -51,6 +51,25 @@ chmod +x start.sh
 ```
 
 > **First-time setup requires internet.** After that, only API calls need a connection (or none at all if you use Ollama offline mode).
+
+### Launcher flags
+
+Both entry points accept these optional flags:
+
+| Flag | Effect |
+|---|---|
+| `--offline` | Skips the engine update check (useful without internet, e.g. Ollama offline mode) |
+| `--quick` | Skips the action menu and launches immediately in **Limitless Mode** (no approval prompts) |
+
+```bat
+.\START.bat --offline
+.\START.bat --quick
+```
+
+```bash
+./start.sh --offline
+./start.sh --quick
+```
 
 ---
 
@@ -65,17 +84,20 @@ OpenClaude-Multi-Platform/
 │
 ├── data/                      All persistent data (shared across platforms)
 │   ├── ai_settings.env        Active provider, model, and API key
-│   ├── openclaude/            Session history and agent memory
-│   ├── ollama/                Local Ollama binary and model storage
-│   └── proxy.log              Speed proxy activity log (silent background)
+│   ├── openclaude/            Session history, projects, and agent memory
+│   ├── ollama/                Local Ollama binary and model storage (created by the offline setup)
+│   ├── npm-cache/             npm cache for engine installs and updates
+│   └── proxy.log              Speed proxy activity log (created when the Ollama proxy runs)
 │
-├── engine/                    Node.js runtime + OpenClaude npm package
-│   ├── node-win-x64/          Bundled Node.js (Windows)
+├── engine/                    Bundled runtime + OpenClaude npm package
+│   ├── node-win-x64/          Bundled Node.js (Windows; node-linux-x64 / node-darwin-arm64 elsewhere)
+│   ├── git-win-x64/           Git for Windows incl. Git Bash (Windows only, used by the agent's shell tool)
 │   └── node_modules/
-│       └── @gitlawb/openclaude/
+│       └── @twigpine/openclaude/
 │
 ├── tools/                     Helper scripts
 │   ├── local-proxy.js         System-prompt trimming proxy for local models
+│   ├── install-openclaude-engine.ps1  Engine install / migration helper (Windows)
 │   ├── setup_local_models.ps1 Ollama model downloader (Windows)
 │   ├── setup_local_models.sh  Ollama model downloader (Linux/macOS)
 │   ├── Change_Provider.bat    Switch AI provider or API key (Windows)
@@ -93,7 +115,7 @@ OpenClaude-Multi-Platform/
 
 ## Main Menu Options
 
-When you run `START.bat`, you are presented with:
+When you run `START.bat` or `start.sh`, you are presented with:
 
 ```
 1) Launch AI       — Normal Mode      (asks before writing files or running commands)
@@ -105,8 +127,47 @@ When you run `START.bat`, you are presented with:
 
 The menu auto-selects **Normal Mode** after 10 seconds if no key is pressed.
 
+---
 
+## Resuming a Session (`RESUME.bat`, Windows)
 
+`RESUME.bat` starts OpenClaude directly in an existing session, bypassing the launcher menu and the provider setup screen. It loads the saved provider, model, and API key from `data/ai_settings.env` and always runs in **Limitless Mode** (commands and file writes execute without approval prompts).
+
+```bat
+RESUME.bat [<session-id>] [--resume <session-id>] [--cwd <directory>]
+```
+
+| Parameter | Description |
+|---|---|
+| `<session-id>` | Session ID to resume (a UUID such as `11ed2a6e-3b31-4535-8f47-25fcba70bede`). If no ID is given, the most recent session for the working directory is continued. |
+| `--resume <session-id>` | Explicit form of the session ID — use either this or the positional ID, not both. |
+| `--cwd <directory>` | Working directory for the resumed session. Defaults to the `engine\` folder. A directory passed positionally is accepted as well. The session list is scoped to this directory, so pass the project folder the session originally ran in. |
+
+Session IDs and transcripts live under `data\openclaude\projects\<encoded-working-directory>\<session-id>.jsonl`; the file name without `.jsonl` is the ID to pass. The directory part is derived from the folder the session ran in — that is why `--cwd` matters when resuming a project session.
+
+Examples:
+
+```bat
+REM Continue the most recent session for the default working directory (engine\)
+RESUME.bat
+
+REM Resume a specific session by its ID
+RESUME.bat 11ed2a6e-3b31-4535-8f47-25fcba70bede
+
+REM Resume a session that belongs to a specific project folder
+RESUME.bat --resume 11ed2a6e-3b31-4535-8f47-25fcba70bede --cwd "D:\Projects\my-app"
+
+REM Continue the most recent session for a project folder
+RESUME.bat --cwd "D:\Projects\my-app"
+```
+
+Notes:
+
+- Run `START.bat` at least once first — `RESUME.bat` expects the bundled Node.js, Git Bash, and the OpenClaude engine to be installed and prints a clear error if any of them is missing.
+- Session ID and working directory can be combined in any order; duplicate `--resume` / `--cwd` values, unknown `--flags`, and malformed session IDs are rejected with an error.
+- `RESUME.bat` is Windows-only. On Linux/macOS, start OpenClaude normally and use the CLI's own resume command.
+
+---
 
 ## Supported AI Providers
 
@@ -174,6 +235,7 @@ Proxy activity is logged silently to `data/proxy.log` — it never writes to the
 - **No Telemetry** — Nothing is sent anywhere except your chosen AI provider.
 - **API Key Safety** — Keys are stored only in `data/ai_settings.env` on your drive.
 - **Approval Mode** — In Normal Mode the agent asks before any file write or shell command.
+- **Resume Mode** — `RESUME.bat` always launches with approvals disabled (Limitless Mode); use `START.bat` → *Launch AI* when you want to be asked before every write or command.
 
 ---
 
@@ -185,7 +247,7 @@ Proxy activity is logged silently to `data/proxy.log` — it never writes to the
 | **Linux** | `curl` (pre-installed on most distros) |
 | **macOS** | `curl` (pre-installed) |
 
-**Disk space:** ~150 MB for Node.js + engine. Local Ollama models require additional space (800 MB–8 GB depending on model).
+**Disk space:** ~150 MB on Linux/macOS (Node.js + engine) and ~550 MB on Windows (Node.js ~100 MB, engine ~40 MB, bundled Git for Windows ~390 MB). Local Ollama models require additional space (800 MB–8 GB depending on model).
 
 ---
 
@@ -198,13 +260,16 @@ Proxy activity is logged silently to `data/proxy.log` — it never writes to the
 | Stuck at `Installing OpenClaude Engine` on USB | Wait at least 10-15 minutes on slow USB media and check `engine/openclaude-engine-install.log`. For first-time setup, a USB 3.x port/drive or running the first install on internal storage and copying the completed folder back to USB is much faster |
 | `EADDRINUSE: port 11435` | The speed proxy from a previous session is still running. Restart `START.bat` — it kills it automatically |
 | `openclaude: dist/cli.mjs not found` | The engine install was interrupted. Pull the latest launcher and run `START.bat` again; it will repair incomplete installs automatically |
+| `OpenClaude has moved to @twigpine/openclaude` | Run `START.bat` (or `./start.sh`) once — it migrates the old `@gitlawb/openclaude` engine to `@twigpine/openclaude` and upgrades the bundled Node.js to the required version automatically |
+| `EBADENGINE` / the engine needs a newer Node.js | Delete the bundled runtime folder (`engine/node-win-x64`, `engine/node-linux-*`, or `engine/node-darwin-*`) and restart. The launcher downloads Node.js 24.22.2+ automatically; if that download fails, check `engine/node-download.log` |
+| Old `@gitlawb\openclaude` folder persists after updating | Some files were locked (e.g. by a running instance). Close all OpenClaude windows and run `START.bat` again — leftover files are retried and removed on the next start |
 | `npm error could not determine executable to run` | Pull the latest launcher. The app now runs the verified bundled OpenClaude binary instead of falling back to `npx` |
 | `Claude Code on Windows requires git-bash` | Pull the latest launcher and run `START.bat` again; it installs/repairs bundled GitPortable and adds Git Bash to the launch environment |
 | `'D_ARGS' is not recognized` | Old version of START.bat with nested if-blocks. Pull the latest version |
 | Ollama response is very slow | Use a smaller model (`gemma3:1b`), or copy models to a local SSD |
 | API key rejected | Verify your key at the provider's website; re-run option 4 to update it |
 | Port 3000 already in use | The dashboard is already running — open `http://localhost:3000` directly |
-| `openclaude` not found in PowerShell | Use `.\RESUME.bat <session-id>` instead of calling `openclaude` directly |
+| `openclaude` not found in PowerShell | Use `.\RESUME.bat <session-id>` instead of calling `openclaude` directly — see [Resuming a Session](#resuming-a-session-resumebat-windows) |
 
 ---
 

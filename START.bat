@@ -19,7 +19,7 @@ set "DATA_DIR=%USB_ROOT%data"
 set "ENV_FILE=%DATA_DIR%\ai_settings.env"
 set "NPM_CACHE_DIR=%DATA_DIR%\npm-cache"
 set "NPM_INSTALL_LOG=%ENGINE_DIR%\openclaude-engine-install.log"
-set "NODE_VERSION=22.14.0"
+set "NODE_VERSION=24.22.2"
 set "NODE_DIR_NAME=node-win-x64"
 set "NODE_DIR=%ENGINE_DIR%\%NODE_DIR_NAME%"
 set "NODE_ARCHIVE=%ENGINE_DIR%\node.zip"
@@ -31,7 +31,10 @@ set "GIT_DIR_NAME=git-win-x64"
 set "GIT_DIR=%ENGINE_DIR%\%GIT_DIR_NAME%"
 set "GIT_BASH=%GIT_DIR%\bin\bash.exe"
 set "GIT_EXE=%GIT_DIR%\bin\git.exe"
-set "OPENCLAUDE_DIR=%ENGINE_DIR%\node_modules\@gitlawb\openclaude"
+set "OPENCLAUDE_PKG=@twigpine/openclaude"
+set "LEGACY_OPENCLAUDE_PKG=@gitlawb/openclaude"
+set "OPENCLAUDE_DIR=%ENGINE_DIR%\node_modules\@twigpine\openclaude"
+set "LEGACY_OPENCLAUDE_SCOPE=%ENGINE_DIR%\node_modules\@gitlawb"
 set "OC_BIN=%OPENCLAUDE_DIR%\bin\openclaude"
 set "OC_CLI=%OPENCLAUDE_DIR%\dist\cli.mjs"
 
@@ -99,39 +102,54 @@ pause
 exit /b 1
 :after_install_engine_func
 
-:: 2. Check Node.js
-if not exist "%NODE_DIR%\node.exe" (
-    echo   !YELLOW![~] Node.js not found for Windows-x64. Downloading...!RESET!
-    echo   !DIM!    Version: v%NODE_VERSION%!RESET!
-    echo   !DIM!    Download log: %NODE_DOWNLOAD_LOG%!RESET!
-    if exist "%NODE_ARCHIVE%" del "%NODE_ARCHIVE%" >nul 2>&1
-    if exist "%NODE_DOWNLOAD_LOG%" del "%NODE_DOWNLOAD_LOG%" >nul 2>&1
-    call :download_node "%NODE_PRIMARY_URL%" "official Node.js CDN"
-    if errorlevel 1 (
-        echo   !YELLOW![WARN] Official Node.js download failed. Trying fallback mirror...!RESET!
-        call :download_node "%NODE_FALLBACK_URL%" "fallback Node.js mirror"
-    )
-    if errorlevel 1 goto node_download_failed
-    echo   !YELLOW![~] Extracting Node.js...!RESET!
-    echo   !DIM!    This can be silent for a few minutes on external drives.!RESET!
-    if exist "%NODE_DIR%" rmdir /s /q "%NODE_DIR%"
-    powershell -NoProfile -Command "Expand-Archive -Path '%NODE_ARCHIVE%' -DestinationPath '%ENGINE_DIR%' -Force"
-    if errorlevel 1 (
-        echo   !RED![ERROR] Failed to extract Node.js!!RESET!
-        del "%NODE_ARCHIVE%" >nul 2>&1
-        pause
-        exit /b 1
-    )
-    ren "%ENGINE_DIR%\node-v%NODE_VERSION%-win-x64" "%NODE_DIR_NAME%"
-    del "%NODE_ARCHIVE%"
-    echo   !GREEN![OK] Node.js installed to %NODE_DIR%!RESET!
-)
+:: 2. Check Node.js (upgrades the bundled runtime automatically when the engine requires a newer one)
+set "NODE_INSTALLED_VERSION="
+if not exist "%NODE_DIR%\node.exe" goto node_install
+set "PATH=%NODE_DIR%;%PATH%"
+for /f "delims=" %%V in ('node --version 2^>nul') do set "NODE_INSTALLED_VERSION=%%V"
+if /I "!NODE_INSTALLED_VERSION!"=="v%NODE_VERSION%" goto node_ready
 
+:node_install
+if exist "%NODE_DIR%\node.exe" (
+    echo   !YELLOW![~] Updating bundled Node.js to v%NODE_VERSION% because the new engine needs a newer runtime...!RESET!
+) else (
+    echo   !YELLOW![~] Node.js not found for Windows-x64. Downloading...!RESET!
+)
+echo   !DIM!    Version: v%NODE_VERSION%!RESET!
+echo   !DIM!    Download log: %NODE_DOWNLOAD_LOG%!RESET!
+if exist "%NODE_ARCHIVE%" del "%NODE_ARCHIVE%" >nul 2>&1
+if exist "%NODE_DOWNLOAD_LOG%" del "%NODE_DOWNLOAD_LOG%" >nul 2>&1
+call :download_node "%NODE_PRIMARY_URL%" "official Node.js CDN"
+if errorlevel 1 (
+    echo   !YELLOW![WARN] Official Node.js download failed. Trying fallback mirror...!RESET!
+    call :download_node "%NODE_FALLBACK_URL%" "fallback Node.js mirror"
+)
+if errorlevel 1 goto node_download_failed
+echo   !YELLOW![~] Extracting Node.js...!RESET!
+echo   !DIM!    This can be silent for a few minutes on external drives.!RESET!
+if exist "%NODE_DIR%" rmdir /s /q "%NODE_DIR%"
+if exist "%ENGINE_DIR%\node-v%NODE_VERSION%-win-x64" rmdir /s /q "%ENGINE_DIR%\node-v%NODE_VERSION%-win-x64"
+powershell -NoProfile -Command "Expand-Archive -Path '%NODE_ARCHIVE%' -DestinationPath '%ENGINE_DIR%' -Force"
+if errorlevel 1 (
+    echo   !RED![ERROR] Failed to extract Node.js!!RESET!
+    del "%NODE_ARCHIVE%" >nul 2>&1
+    pause
+    exit /b 1
+)
+ren "%ENGINE_DIR%\node-v%NODE_VERSION%-win-x64" "%NODE_DIR_NAME%"
+del "%NODE_ARCHIVE%"
+echo   !GREEN![OK] Node.js v%NODE_VERSION% installed to %NODE_DIR%!RESET!
+
+:node_ready
 set "PATH=%NODE_DIR%;%PATH%"
 
+:: 2.1 Ensure the OpenClaude engine (fresh install, legacy @gitlawb migration, or repair)
 if not exist "%OC_BIN%" goto repair_engine
 if not exist "%OC_CLI%" goto repair_engine
+call :detect_legacy_engine
+if "!LEGACY_ENGINE!"=="1" goto migrate_engine
 goto engine_ready
+
 :repair_engine
 if exist "%OPENCLAUDE_DIR%" (
     echo   !YELLOW![~] Incomplete OpenClaude Engine detected. Reinstalling...!RESET!
@@ -139,6 +157,15 @@ if exist "%OPENCLAUDE_DIR%" (
 )
 call :install_engine "Installing"
 if errorlevel 1 exit /b 1
+goto engine_ready
+
+:migrate_engine
+echo   !YELLOW![~] Legacy %LEGACY_OPENCLAUDE_PKG% install detected. Migrating to %OPENCLAUDE_PKG%...!RESET!
+call :install_engine "Migrating"
+if errorlevel 1 exit /b 1
+call :detect_legacy_engine
+if "!LEGACY_ENGINE!"=="1" echo   !YELLOW![WARN] Some %LEGACY_OPENCLAUDE_PKG% files are still locked. They will be removed on the next start.!RESET!
+
 :engine_ready
 
 goto after_node_download_helpers
@@ -181,6 +208,13 @@ echo   Common causes: temporary CDN/network failure, antivirus blocking curl,
 echo   TLS/certificate issues, or a restricted corporate network.
 pause
 exit /b 1
+
+:detect_legacy_engine
+set "LEGACY_ENGINE=0"
+if exist "%LEGACY_OPENCLAUDE_SCOPE%" set "LEGACY_ENGINE=1"
+if exist "%ENGINE_DIR%\package.json" findstr /I /C:"@gitlawb" "%ENGINE_DIR%\package.json" >nul 2>&1 && set "LEGACY_ENGINE=1"
+if exist "%ENGINE_DIR%\package-lock.json" findstr /I /C:"@gitlawb" "%ENGINE_DIR%\package-lock.json" >nul 2>&1 && set "LEGACY_ENGINE=1"
+exit /b 0
 
 :after_node_download_helpers
 
@@ -251,18 +285,28 @@ if !SKIP_UPDATE!==1 (
     if "!LAST_CHECK!"=="!TODAY_DATE!" (
         echo   !DIM![~] Update check already done today - skipping!RESET!
     ) else (
-        echo   !YELLOW![~] Checking for engine updates...!RESET!
-        pushd "%ENGINE_DIR%"
-        call npm.cmd outdated @gitlawb/openclaude >nul 2>&1
-        if errorlevel 1 (
-            echo   !YELLOW![~] New version detected. Upgrading...!RESET!
-            call :install_engine "Upgrading"
+        call :detect_legacy_engine
+        if "!LEGACY_ENGINE!"=="1" (
+            echo   !YELLOW![~] Legacy engine still installed. Migrating to %OPENCLAUDE_PKG%...!RESET!
+            pushd "%ENGINE_DIR%"
+            call :install_engine "Migrating"
             if errorlevel 1 exit /b 1
-            echo   !GREEN![OK] Engine upgraded to latest version. !RESET!
+            popd
+            echo   !GREEN![OK] Engine migrated to %OPENCLAUDE_PKG% ^(latest^). !RESET!
         ) else (
-            echo   !GREEN![OK] Engine is up to date. !RESET!
+            echo   !YELLOW![~] Checking for engine updates...!RESET!
+            pushd "%ENGINE_DIR%"
+            call npm.cmd outdated %OPENCLAUDE_PKG% >nul 2>&1
+            if errorlevel 1 (
+                echo   !YELLOW![~] New version detected. Upgrading...!RESET!
+                call :install_engine "Upgrading"
+                if errorlevel 1 exit /b 1
+                echo   !GREEN![OK] Engine upgraded to latest version. !RESET!
+            ) else (
+                echo   !GREEN![OK] Engine is up to date. !RESET!
+            )
+            popd
         )
-        popd
         echo !TODAY_DATE!>"!UPDATE_STAMP!"
     )
 )

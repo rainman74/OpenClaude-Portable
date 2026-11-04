@@ -11,7 +11,7 @@ ROOT_DIR="$SCRIPT_DIR"
 ENGINE_DIR="$ROOT_DIR/engine"
 DATA_DIR="$ROOT_DIR/data"
 ENV_FILE="$DATA_DIR/ai_settings.env"
-NODE_VERSION="22.14.0"
+NODE_VERSION="24.22.2"
 NODE_DOWNLOAD_LOG="$ENGINE_DIR/node-download.log"
 NPM_CACHE_DIR="$DATA_DIR/npm-cache"
 NPM_INSTALL_LOG="$ENGINE_DIR/openclaude-engine-install.log"
@@ -44,11 +44,33 @@ NODE_DIR="$ENGINE_DIR/$NODE_DIR_NAME"
 NODE_BIN="$NODE_DIR/bin/node"
 NPM_BIN="$NODE_DIR/bin/npm"
 NPX_BIN="$NODE_DIR/bin/npx"
-OPENCLAUDE_DIR="$ENGINE_DIR/node_modules/@gitlawb/openclaude"
+# The OpenClaude npm package was renamed from @gitlawb/openclaude to
+# @twigpine/openclaude; keep both names around to migrate older installs.
+OPENCLAUDE_PKG="@twigpine/openclaude"
+LEGACY_OPENCLAUDE_PKG="@gitlawb/openclaude"
+OPENCLAUDE_DIR="$ENGINE_DIR/node_modules/@twigpine/openclaude"
+LEGACY_OPENCLAUDE_SCOPE="$ENGINE_DIR/node_modules/@gitlawb"
 OC_BIN="$OPENCLAUDE_DIR/bin/openclaude"
 OC_CLI="$OPENCLAUDE_DIR/dist/cli.mjs"
 
 mkdir -p "$ENGINE_DIR"
+
+node_ok() {
+    [ -f "$NODE_BIN" ] && [ "$("$NODE_BIN" --version 2>/dev/null)" = "v$NODE_VERSION" ]
+}
+
+legacy_engine_detected() {
+    [ -d "$LEGACY_OPENCLAUDE_SCOPE" ] && return 0
+    [ -f "$ENGINE_DIR/package.json" ] && grep -qF "$LEGACY_OPENCLAUDE_PKG" "$ENGINE_DIR/package.json" 2>/dev/null && return 0
+    [ -f "$ENGINE_DIR/package-lock.json" ] && grep -qF "$LEGACY_OPENCLAUDE_PKG" "$ENGINE_DIR/package-lock.json" 2>/dev/null && return 0
+    return 1
+}
+
+write_engine_package_json() {
+    # The engine folder is launcher-managed. A minimal private package.json
+    # stops npm from resolving a stale legacy dependency graph.
+    printf '{\n  "name": "openclaude-portable",\n  "version": "1.0.0",\n  "private": true\n}\n' > "$ENGINE_DIR/package.json"
+}
 
 engine_ready() {
     [ -f "$OC_BIN" ] && [ -f "$OC_CLI" ]
@@ -61,13 +83,18 @@ install_engine() {
     echo -e "${DIM}    Log: $NPM_INSTALL_LOG${RESET}"
     echo -e "${DIM}    Tip: USB 2.0 drives can look idle while npm writes many small files.${RESET}"
     cd "$ENGINE_DIR" || exit 1
-    if [ ! -f "$ENGINE_DIR/package.json" ]; then
-        echo '{"name":"openclaude-portable","version":"1.0.0","private":true}' > "$ENGINE_DIR/package.json"
+    if legacy_engine_detected; then
+        echo -e "${YELLOW}[~] Legacy ${LEGACY_OPENCLAUDE_PKG} install detected. Migrating to ${OPENCLAUDE_PKG}...${RESET}"
+        rm -rf "$LEGACY_OPENCLAUDE_SCOPE"
+        rm -f "$ENGINE_DIR/package-lock.json"
+        write_engine_package_json
+    elif [ ! -f "$ENGINE_DIR/package.json" ]; then
+        write_engine_package_json
     fi
     mkdir -p "$NPM_CACHE_DIR"
     : > "$NPM_INSTALL_LOG"
-    echo "[$(date)] Starting npm install @gitlawb/openclaude@latest" >> "$NPM_INSTALL_LOG"
-    NPM_CONFIG_CACHE="$NPM_CACHE_DIR" "$NPM_BIN" install @gitlawb/openclaude@latest --no-audit --no-fund --loglevel=warn --no-bin-links --cache "$NPM_CACHE_DIR" >> "$NPM_INSTALL_LOG" 2>&1 &
+    echo "[$(date)] Starting npm install ${OPENCLAUDE_PKG}@latest" >> "$NPM_INSTALL_LOG"
+    NPM_CONFIG_CACHE="$NPM_CACHE_DIR" "$NPM_BIN" install "${OPENCLAUDE_PKG}@latest" --no-audit --no-fund --loglevel=warn --no-bin-links --cache "$NPM_CACHE_DIR" >> "$NPM_INSTALL_LOG" 2>&1 &
     local npm_pid=$!
     local elapsed=0
     local last_size=0
@@ -96,6 +123,9 @@ install_engine() {
         echo -e "${RED}[ERROR] OpenClaude Engine install is incomplete.${RESET}"
         echo -e "${DIM}        Missing expected files under $OPENCLAUDE_DIR${RESET}"
         exit 1
+    fi
+    if legacy_engine_detected; then
+        echo -e "${YELLOW}[WARN] Old ${LEGACY_OPENCLAUDE_PKG} files are locked and could not be removed. They will be retried on the next start.${RESET}"
     fi
     echo -e "${GREEN}[OK] Engine installed!${RESET}"
 }
@@ -133,8 +163,12 @@ node_download_failed() {
     exit 1
 }
 
-if [ ! -f "$NODE_BIN" ]; then
-    echo -e "${YELLOW}[~] Node.js not found for $PLATFORM-$NODE_ARCH. Downloading...${RESET}"
+if ! node_ok; then
+    if [ -f "$NODE_BIN" ]; then
+        echo -e "${YELLOW}[~] Updating bundled Node.js to v${NODE_VERSION} (new engine needs a newer runtime)...${RESET}"
+    else
+        echo -e "${YELLOW}[~] Node.js not found for $PLATFORM-$NODE_ARCH. Downloading...${RESET}"
+    fi
     NODE_URL="https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-${PLATFORM}-${NODE_ARCH}.${NODE_ARCHIVE_EXT}"
     NODE_FALLBACK_URL="https://r2.nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-${PLATFORM}-${NODE_ARCH}.${NODE_ARCHIVE_EXT}"
     TEMP_TAR="$ENGINE_DIR/node.${NODE_ARCHIVE_EXT}"
@@ -156,12 +190,17 @@ if [ ! -f "$NODE_BIN" ]; then
         exit 1
     fi
     rm "$TEMP_TAR"
-    echo -e "${GREEN}[OK] Node.js installed to $NODE_DIR${RESET}"
+    echo -e "${GREEN}[OK] Node.js v${NODE_VERSION} installed to $NODE_DIR${RESET}"
 fi
 
 export PATH="$NODE_DIR/bin:$PATH"
 
-if ! engine_ready; then
+if legacy_engine_detected; then
+    if [ -d "$OPENCLAUDE_DIR" ] && ! engine_ready; then
+        rm -rf "$OPENCLAUDE_DIR"
+    fi
+    install_engine "Migrating"
+elif ! engine_ready; then
     if [ -d "$OPENCLAUDE_DIR" ]; then
         echo -e "${YELLOW}[~] Incomplete OpenClaude Engine detected. Reinstalling...${RESET}"
         rm -rf "$OPENCLAUDE_DIR"
@@ -205,14 +244,20 @@ done
 if [ $SKIP_UPDATE -eq 1 ]; then
     echo -e "  ${DIM}[~] Offline mode - skipping update check${RESET}"
 else
-    echo -e "  ${YELLOW}[~] Checking for engine updates...${RESET}"
-    cd "$ENGINE_DIR"
-    if "$NPM_BIN" outdated @gitlawb/openclaude 2>/dev/null | grep -q openclaude; then
-        echo -e "  ${YELLOW}[~] New version detected! Upgrading...${RESET}"
-        install_engine "Upgrading"
-        echo -e "  ${GREEN}[OK] Engine upgraded to latest version!${RESET}"
+    if legacy_engine_detected; then
+        echo -e "  ${YELLOW}[~] Legacy ${LEGACY_OPENCLAUDE_PKG} install detected. Migrating to ${OPENCLAUDE_PKG}...${RESET}"
+        install_engine "Migrating"
+        echo -e "  ${GREEN}[OK] Engine migrated to ${OPENCLAUDE_PKG} (latest)!${RESET}"
     else
-        echo -e "  ${GREEN}[OK] Engine is up to date!${RESET}"
+        echo -e "  ${YELLOW}[~] Checking for engine updates...${RESET}"
+        cd "$ENGINE_DIR"
+        if "$NPM_BIN" outdated "$OPENCLAUDE_PKG" 2>/dev/null | grep -q openclaude; then
+            echo -e "  ${YELLOW}[~] New version detected! Upgrading...${RESET}"
+            install_engine "Upgrading"
+            echo -e "  ${GREEN}[OK] Engine upgraded to latest version!${RESET}"
+        else
+            echo -e "  ${GREEN}[OK] Engine is up to date!${RESET}"
+        fi
     fi
 fi
 echo ""

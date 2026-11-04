@@ -1,5 +1,5 @@
 import { createServer } from 'http';
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, unlinkSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, unlinkSync, rmSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { execSync, exec } from 'child_process';
@@ -15,7 +15,15 @@ const IS_MAC = process.platform === 'darwin';
 // Auto-detect platform engine directory
 const PLATFORM_DIR = IS_WIN ? 'win' : IS_MAC ? 'darwin' : 'linux';
 const ARCH_DIR = process.arch === 'x64' || process.arch === 'amd64' ? 'x64' : 'arm64';
-const BIN_DIR = join(ROOT_DIR, 'engine', `node-${PLATFORM_DIR}-${ARCH_DIR}`, 'bin');
+const ENGINE_DIR = join(ROOT_DIR, 'engine');
+const NODE_DIR = join(ENGINE_DIR, `node-${PLATFORM_DIR}-${ARCH_DIR}`);
+const BIN_DIR = join(NODE_DIR, 'bin');
+const NPM_BIN = IS_WIN ? join(NODE_DIR, 'npm.cmd') : join(NODE_DIR, 'bin', 'npm');
+const ENGINE_MODULES_DIR = join(ENGINE_DIR, 'node_modules');
+// The OpenClaude npm package was renamed from @gitlawb/openclaude to @twigpine/openclaude.
+const OPENCLAUDE_PKG = '@twigpine/openclaude';
+const LEGACY_OPENCLAUDE_PKG = '@gitlawb/openclaude';
+const LEGACY_OPENCLAUDE_SCOPE = join(ENGINE_MODULES_DIR, '@gitlawb');
 const PORT = 3000;
 let WORK_DIR = ROOT_DIR; // Default working directory
 
@@ -94,19 +102,51 @@ function sendJSON(res, status, obj) {
     res.end(JSON.stringify(obj));
 }
 
+function npmCommand() {
+    return existsSync(NPM_BIN) ? `"${NPM_BIN}"` : 'npm';
+}
+
 function getInstalledVersion() {
-    // Check the engine directory for openclaude
-    try {
-        const pkg = join(ROOT_DIR, 'engine', 'node_modules', '@gitlawb', 'openclaude', 'package.json');
-        if (existsSync(pkg)) return JSON.parse(readFileSync(pkg, 'utf-8')).version;
-    } catch {}
+    // Check the engine directory for openclaude (new package name first,
+    // legacy @gitlawb installs are still reported until they get migrated).
+    for (const pkgName of [OPENCLAUDE_PKG, LEGACY_OPENCLAUDE_PKG]) {
+        try {
+            const pkg = join(ENGINE_MODULES_DIR, ...pkgName.split('/'), 'package.json');
+            if (existsSync(pkg)) return JSON.parse(readFileSync(pkg, 'utf-8')).version;
+        } catch {}
+    }
     return null;
 }
 
 function getLatestVersion() {
     try {
-        return execSync('npm view @gitlawb/openclaude version', { encoding: 'utf-8', timeout: 10000 }).trim();
+        return execSync(`${npmCommand()} view ${OPENCLAUDE_PKG} version`, { encoding: 'utf-8', timeout: 10000 }).trim();
     } catch { return null; }
+}
+
+function migrateLegacyEngine() {
+    // Remove the old @gitlawb/openclaude package so npm does not keep it next
+    // to the new @twigpine/openclaude engine.
+    const pkgJsonPath = join(ENGINE_DIR, 'package.json');
+    let migrating = existsSync(LEGACY_OPENCLAUDE_SCOPE);
+    if (existsSync(pkgJsonPath)) {
+        try {
+            const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'));
+            if (pkg.dependencies && pkg.dependencies[LEGACY_OPENCLAUDE_PKG]) {
+                migrating = true;
+                delete pkg.dependencies[LEGACY_OPENCLAUDE_PKG];
+                if (Object.keys(pkg.dependencies).length === 0) delete pkg.dependencies;
+                writeFileSync(pkgJsonPath, JSON.stringify(pkg, null, 2) + '\n', 'utf-8');
+            }
+        } catch {}
+    }
+    if (migrating) {
+        if (existsSync(LEGACY_OPENCLAUDE_SCOPE)) rmSync(LEGACY_OPENCLAUDE_SCOPE, { recursive: true, force: true });
+        const lockFile = join(ENGINE_DIR, 'package-lock.json');
+        try {
+            if (existsSync(lockFile) && readFileSync(lockFile, 'utf-8').includes(LEGACY_OPENCLAUDE_PKG)) unlinkSync(lockFile);
+        } catch {}
+    }
 }
 
 function getSystemInfo() {
@@ -919,7 +959,8 @@ const server = createServer(async (req, res) => {
         }
         if (url.pathname === '/api/updates/install' && req.method === 'POST') {
             try {
-                execSync('npm install @gitlawb/openclaude@latest --no-audit --no-fund', { cwd: BIN_DIR, encoding: 'utf-8', timeout: 60000 });
+                migrateLegacyEngine();
+                execSync(`${npmCommand()} install ${OPENCLAUDE_PKG}@latest --no-audit --no-fund --no-bin-links`, { cwd: ENGINE_DIR, encoding: 'utf-8', timeout: 300000 });
                 return sendJSON(res, 200, { success: true, version: getInstalledVersion() });
             } catch (e) { return sendJSON(res, 500, { error: e.message }); }
         }
